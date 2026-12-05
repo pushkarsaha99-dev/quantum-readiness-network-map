@@ -13,6 +13,7 @@ import {
 import type { Task } from "../lib/model";
 import { AtlasShell } from "./AtlasShell";
 import { useWorkspace } from "./WorkspaceProvider";
+import { AnimatedNumber, MagneticButton, SpotlightCard } from "./MotionPrimitives";
 
 const refCode = (id: string) =>
   "AP–" + id.replace(/[^a-zA-Z0-9]/g, "").slice(-6).toUpperCase();
@@ -190,20 +191,58 @@ export function ActionPlanPage() {
               <Printer size={15} /> Print / save PDF
             </button>
             {data.suppliers.length > 0 ? (
-              <button type="button" className="btn-primary" onClick={openNew}>
+              <MagneticButton type="button" className="btn-primary" onClick={openNew}>
                 <Plus size={15} /> New action
-              </button>
+              </MagneticButton>
             ) : (
-              <button
+              <MagneticButton
                 type="button"
                 className="btn-primary"
                 onClick={openAddModal}
               >
                 <Plus size={15} /> Add first supplier
-              </button>
+              </MagneticButton>
             )}
           </div>
         </header>
+
+        {/* Action Telemetry Summary Strip */}
+        <div className="actions-kpi-strip no-print">
+          <SpotlightCard className="cmd-kpi-card">
+            <span className="eyebrow">TOTAL ACTIONS</span>
+            <strong>
+              <AnimatedNumber value={data.actions.length} />
+            </strong>
+            <small>Persisted in SQLite ledger</small>
+          </SpotlightCard>
+          <SpotlightCard className="cmd-kpi-card">
+            <span className="eyebrow">OPEN / IN PROGRESS</span>
+            <strong style={{ color: "#f59e0b" }}>
+              <AnimatedNumber
+                value={data.actions.filter((a) => a.status !== "Done").length}
+              />
+            </strong>
+            <small>Requiring supplier follow-up</small>
+          </SpotlightCard>
+          <SpotlightCard className="cmd-kpi-card">
+            <span className="eyebrow">HIGH PRIORITY</span>
+            <strong style={{ color: "#ef4444" }}>
+              <AnimatedNumber
+                value={data.actions.filter((a) => a.priority === "High" && a.status !== "Done").length}
+              />
+            </strong>
+            <small>Critical PQC migration blockers</small>
+          </SpotlightCard>
+          <SpotlightCard className="cmd-kpi-card">
+            <span className="eyebrow">COMPLETED</span>
+            <strong style={{ color: "#22c55e" }}>
+              <AnimatedNumber
+                value={data.actions.filter((a) => a.status === "Done").length}
+              />
+            </strong>
+            <small>Verified closed items</small>
+          </SpotlightCard>
+        </div>
 
         {data.actions.length > 0 && (
           <div className="actions-filters no-print">

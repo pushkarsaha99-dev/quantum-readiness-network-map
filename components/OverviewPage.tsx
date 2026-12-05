@@ -1,12 +1,15 @@
 "use client";
+import dynamic from "next/dynamic";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type PointerEvent,
 } from "react";
+import { motion } from "framer-motion";
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import {
@@ -14,8 +17,11 @@ import {
   ArrowRight,
   ChevronLeft,
   ChevronRight,
+  GitBranch,
   Plus,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
 } from "lucide-react";
 import {
   assess,
@@ -30,8 +36,26 @@ import { AtlasShell } from "./AtlasShell";
 import { useWorkspace } from "./WorkspaceProvider";
 import { worlds, WorldArtwork, MigrateHexagon } from "./WorldArtwork";
 import { WorldControls } from "./WorldControls";
+import {
+  AnimatedNumber,
+  MagneticButton,
+  RiskArcGauge,
+  SpotlightCard,
+} from "./MotionPrimitives";
 
 gsap.registerPlugin(ScrollTrigger);
+
+const HeroQuantumCore3D = dynamic(
+  () => import("./HeroQuantumCore3D").then((m) => m.HeroQuantumCore3D),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="hero-core-skeleton" aria-hidden="true">
+        <span>Initializing 3D quantum core…</span>
+      </div>
+    ),
+  },
+);
 
 export function OverviewPage() {
   const {
@@ -41,17 +65,6 @@ export function OverviewPage() {
     navigateTo,
     setData,
   } = useWorkspace();
-
-  const [showIntro, setShowIntro] = useState(false);
-  useEffect(() => {
-    if (reducedMotion) return;
-    if (!sessionStorage.getItem("qrnm.intro.seen")) {
-      setShowIntro(true);
-      sessionStorage.setItem("qrnm.intro.seen", "1");
-      const t = window.setTimeout(() => setShowIntro(false), 1400);
-      return () => clearTimeout(t);
-    }
-  }, [reducedMotion]);
 
   const [stageIdx, setStageIdx] = useState(0);
   const [swipeRatio, setSwipeRatio] = useState(0);
@@ -95,6 +108,31 @@ export function OverviewPage() {
       setReady(savedReh.ready);
     }
   }, [selectedSupplier?.id, data.rehearsals]);
+
+  const portfolioStats = useMemo(() => {
+    const counts = { High: 0, Moderate: 0, Low: 0, Unknown: 0 };
+    let scoreSum = 0;
+    let totalGaps = 0;
+    const scored = data.suppliers.map((s) => {
+      const a = assess(s, data.links, data.workflows);
+      const tone =
+        s.algorithm.toLowerCase() === "unknown" ? "Unknown" : level(a.total);
+      counts[tone as keyof typeof counts] += 1;
+      scoreSum += a.total;
+      totalGaps += a.gaps.length;
+      return { supplier: s, assess: a, tone };
+    });
+    const meanScore = data.suppliers.length
+      ? Math.round(scoreSum / data.suppliers.length)
+      : 0;
+    const meanTone =
+      data.suppliers.length === 0
+        ? "Unknown"
+        : counts.Unknown === data.suppliers.length
+          ? "Unknown"
+          : level(meanScore);
+    return { scored, counts, meanScore, meanTone, totalGaps };
+  }, [data.suppliers, data.links, data.workflows]);
 
   async function handleScenarioChange(nextSc: Scenario, nextRd: boolean) {
     setScenario(nextSc);
@@ -379,29 +417,166 @@ export function OverviewPage() {
 
   return (
     <AtlasShell mood="overview">
-      {showIntro && !reducedMotion && (
-        <div className="qrnm-intro" role="dialog" aria-label="QRNM Reveal">
-          <div className="qrnm-intro-inner">
-            <span className="eyebrow">{projectIdentity.team}</span>
-            <h1>{projectIdentity.title}</h1>
-            <p>{projectIdentity.tagline}</p>
-            <button
-              type="button"
-              className="btn-ghost"
-              onClick={() => setShowIntro(false)}
-            >
-              Skip intro
-            </button>
-          </div>
-        </div>
-      )}
+      {/* ── EXECUTIVE QUANTUM INTELLIGENCE COMMAND HERO ── */}
+      <section className="cmd-hero">
+        <div className="cmd-hero-grid">
+          <motion.div
+            className="cmd-hero-copy"
+            initial={reducedMotion ? false : { opacity: 0, y: 16 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.48, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <div className="cmd-badge">
+              <Sparkles size={13} />
+              <span>{projectIdentity.team}</span>
+            </div>
 
+            <h1 className="cmd-title">{projectIdentity.title}</h1>
+            <p className="cmd-lead">
+              {projectIdentity.tagline} Map cryptographic dependencies in 3D,
+              inspect live public TLS certificates, and rehearse ML-DSA
+              migration before harvest-now-decrypt-later exposure hits production.
+            </p>
+
+            <div className="cmd-cta-row">
+              <MagneticButton
+                type="button"
+                className="btn-primary btn-lg"
+                onClick={() => navigateTo("/network", { kind: "overview-to-network" })}
+              >
+                <GitBranch size={16} />
+                <span>Explore 3D network</span>
+                <ArrowRight size={15} />
+              </MagneticButton>
+
+              <button
+                type="button"
+                className="btn-ghost btn-lg"
+                onClick={openAddModal}
+              >
+                <Plus size={16} />
+                <span>
+                  {data.suppliers.length === 0 ? "Add your first supplier" : "Onboard supplier"}
+                </span>
+              </button>
+            </div>
+
+            {/* Live KPI Telemetry Strip */}
+            <div className="cmd-kpi-strip">
+              <SpotlightCard className="cmd-kpi-card">
+                <span className="eyebrow">MAPPED SUPPLIERS</span>
+                <strong>
+                  <AnimatedNumber value={data.suppliers.length} />
+                </strong>
+                <small>{data.workflows.length} protected workflows</small>
+              </SpotlightCard>
+
+              <SpotlightCard className="cmd-kpi-card">
+                <span className="eyebrow">OPEN EVIDENCE GAPS</span>
+                <strong style={{ color: portfolioStats.totalGaps > 0 ? "#f59e0b" : "#22c55e" }}>
+                  <AnimatedNumber value={portfolioStats.totalGaps} />
+                </strong>
+                <small>Unverified cryptographic claims</small>
+              </SpotlightCard>
+
+              <SpotlightCard className="cmd-kpi-card">
+                <span className="eyebrow">VULNERABLE / UNKNOWN</span>
+                <strong style={{ color: portfolioStats.counts.High > 0 ? "#ef4444" : "#c4b5fd" }}>
+                  <AnimatedNumber value={portfolioStats.counts.High + portfolioStats.counts.Unknown} />
+                </strong>
+                <small>{data.actions.length} saved remediation tasks</small>
+              </SpotlightCard>
+            </div>
+          </motion.div>
+
+          {/* Right: 3D Crystalline Core + Portfolio Risk Arc */}
+          <motion.div
+            className="cmd-hero-stage"
+            initial={reducedMotion ? false : { opacity: 0, scale: 0.97 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.56, delay: 0.08, ease: [0.22, 1, 0.36, 1] }}
+          >
+            <SpotlightCard className="cmd-3d-frame">
+              <HeroQuantumCore3D
+                suppliers={data.suppliers}
+                links={data.links}
+                workflows={data.workflows}
+                reducedMotion={reducedMotion}
+                onSelectSupplier={(sid) => {
+                  const s = data.suppliers.find((x) => x.id === sid);
+                  const a = s ? assess(s, data.links, data.workflows) : null;
+                  const tone =
+                    s && a
+                      ? s.algorithm.toLowerCase() === "unknown"
+                        ? "Unknown"
+                        : level(a.total)
+                      : "Unknown";
+                  navigateTo(`/suppliers/${sid}`, {
+                    kind: "node-to-supplier",
+                    supplierName: s?.name,
+                    supplierColor: riskColors[tone],
+                  });
+                }}
+              />
+
+              {/* Bottom Telemetry Bar inside 3D Frame (Image 2 gauge inspiration) */}
+              <div className="cmd-frame-telemetry">
+                <RiskArcGauge
+                  score={portfolioStats.meanScore}
+                  tone={portfolioStats.meanTone}
+                  label={data.suppliers.length ? "Mean network risk" : "Awaiting data"}
+                  size={152}
+                />
+
+                <div className="cmd-band-breakdown">
+                  <div className="band-head">
+                    <span>READINESS DISTRIBUTION</span>
+                    <small>{data.suppliers.length} nodes assessed</small>
+                  </div>
+                  <div className="band-bars">
+                    {[
+                      { key: "Low", label: "Quantum-Ready", color: "#22c55e" },
+                      { key: "Moderate", label: "Partial", color: "#f59e0b" },
+                      { key: "High", label: "Vulnerable", color: "#ef4444" },
+                      { key: "Unknown", label: "Unknown / Gap", color: "#c4b5fd" },
+                    ].map((b) => {
+                      const cnt =
+                        portfolioStats.counts[
+                          b.key as keyof typeof portfolioStats.counts
+                        ];
+                      const pct = data.suppliers.length
+                        ? Math.round((cnt / data.suppliers.length) * 100)
+                        : 0;
+                      return (
+                        <div key={b.key} className="band-row">
+                          <span>
+                            <i style={{ background: b.color }} />
+                            {b.label}
+                          </span>
+                          <div className="band-track">
+                            <div
+                              style={{ width: `${pct}%`, background: b.color }}
+                            />
+                          </div>
+                          <b>{cnt}</b>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </SpotlightCard>
+          </motion.div>
+        </div>
+      </section>
+
+      {/* ── INTERACTIVE 6-STAGE QUANTUM DECK ── */}
       <section
         ref={stageRef}
         className="six-stage"
         style={{ background: currentWorld.gradient }}
         tabIndex={0}
-        aria-label="Six QRNM worlds stage viewer"
+        aria-label="Six QRNM workflow worlds stage viewer"
         onPointerDown={onStagePointerDown}
         onPointerMove={onStagePointerMove}
         onPointerUp={onStagePointerRelease}
@@ -453,9 +628,9 @@ export function OverviewPage() {
               <span className="stage-eyebrow" style={{ color: currentWorld.accent }}>
                 {currentWorld.eyebrow}
               </span>
-              <h1 className="stage-title" style={{ color: currentWorld.ink }}>
+              <h2 className="stage-title" style={{ color: currentWorld.ink }}>
                 {currentWorld.title}
-              </h1>
+              </h2>
               <p className="stage-subtitle">{currentWorld.subtitle}</p>
               <p className="stage-desc">{currentWorld.description}</p>
               {data.suppliers.length === 0 && (
@@ -649,7 +824,7 @@ export function OverviewPage() {
               {currentWorld.step} / 0{worlds.length}
             </strong>
             <i />
-            <small>SWIPE OR DRAG HORIZONTALLY · SCROLL DOWN FOR WORKFLOW</small>
+            <small>SWIPE OR DRAG HORIZONTALLY · SCROLL DOWN FOR PIPELINE</small>
             <button
               type="button"
               aria-label="Next world"
@@ -661,6 +836,7 @@ export function OverviewPage() {
         </div>
       </section>
 
+      {/* ── SCROLL-LINKED PROGRESSION PATHWAY ── */}
       <section className="orange-journey" ref={scrollWrapRef}>
         <svg ref={svgRef} className="orange-scroll-svg" aria-hidden="true">
           <path ref={basePathRef} className="orange-path-base" fill="none" />
@@ -759,60 +935,55 @@ export function OverviewPage() {
         </div>
       </section>
 
+      {/* ── ACTIVE SUPPLIER REGISTRY ── */}
       {data.suppliers.length > 0 && (
         <section className="ov-quick-roster">
           <div className="ov-roster-head">
             <div>
-              <span className="eyebrow">ACTIVE INVENTORY</span>
-              <h2>Your mapped suppliers</h2>
+              <span className="eyebrow">ACTIVE CRYPTOGRAPHIC INVENTORY</span>
+              <h2>Mapped supplier ledger</h2>
             </div>
             <button
               type="button"
               className="btn-primary"
-              onClick={() => navigateTo("/network")}
+              onClick={() => navigateTo("/network", { kind: "overview-to-network" })}
             >
-              View full network <ArrowRight size={15} />
+              Open 3D network <ArrowRight size={15} />
             </button>
           </div>
           <div className="ov-roster-list">
-            {data.suppliers.map((sup) => {
-              const a = assess(sup, data.links, data.workflows);
-              const tone =
-                sup.algorithm.toLowerCase() === "unknown"
-                  ? "Unknown"
-                  : level(a.total);
-              return (
-                <button
-                  key={sup.id}
-                  type="button"
-                  className="ov-roster-row"
-                  onClick={() =>
-                    navigateTo(`/suppliers/${sup.id}`, {
-                      kind: "node-to-supplier",
-                      supplierName: sup.name,
-                      supplierColor: riskColors[tone],
-                    })
-                  }
-                >
-                  <span
-                    className="risk-dot"
-                    style={{ background: riskColors[tone] }}
-                  />
-                  <div className="ov-roster-name">
-                    <strong>{sup.name}</strong>
-                    <small>
-                      {sup.service}
-                      {sup.hostname ? ` · ${sup.hostname}` : ""}
-                    </small>
-                  </div>
-                  <span className="ov-roster-score">
-                    <ShieldAlert size={13} />
-                    {a.total}/100 ({tone})
-                  </span>
-                  <ArrowRight size={15} />
-                </button>
-              );
-            })}
+            {portfolioStats.scored.map(({ supplier: sup, assess: a, tone }) => (
+              <button
+                key={sup.id}
+                type="button"
+                className="ov-roster-row"
+                onClick={() =>
+                  navigateTo(`/suppliers/${sup.id}`, {
+                    kind: "node-to-supplier",
+                    supplierName: sup.name,
+                    supplierColor: riskColors[tone],
+                  })
+                }
+              >
+                <span
+                  className="risk-dot"
+                  style={{ background: riskColors[tone] }}
+                />
+                <div className="ov-roster-name">
+                  <strong>{sup.name}</strong>
+                  <small>
+                    {sup.service}
+                    {sup.hostname ? ` · ${sup.hostname}` : ""}
+                  </small>
+                </div>
+                <span className="mono-chip">{sup.algorithm}</span>
+                <span className="ov-roster-score">
+                  {tone === "Low" ? <ShieldCheck size={13} /> : <ShieldAlert size={13} />}
+                  {a.total}/100 ({tone})
+                </span>
+                <ArrowRight size={15} />
+              </button>
+            ))}
           </div>
         </section>
       )}

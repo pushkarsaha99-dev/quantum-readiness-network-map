@@ -1,4 +1,5 @@
 "use client";
+import dynamic from "next/dynamic";
 import {
   useEffect,
   useMemo,
@@ -21,7 +22,9 @@ import {
   type Edge,
 } from "@xyflow/react";
 import {
+  AlertCircle,
   ArrowRight,
+  Box,
   Building2,
   Check,
   GitBranch,
@@ -31,10 +34,9 @@ import {
   Plus,
   RotateCcw,
   Scan,
+  Sparkles,
   Trash2,
   Waypoints,
-  AlertCircle,
-  Sparkles,
 } from "lucide-react";
 import {
   assess,
@@ -48,6 +50,19 @@ import {
 } from "../lib/model";
 import { AtlasShell } from "./AtlasShell";
 import { useWorkspace } from "./WorkspaceProvider";
+import { MagneticButton, RiskArcGauge, SpotlightCard } from "./MotionPrimitives";
+
+const NetworkGraph3D = dynamic(
+  () => import("./NetworkGraph3D").then((m) => m.NetworkGraph3D),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="net-3d-loading">
+        <span>Booting Three.js 3D dependency engine…</span>
+      </div>
+    ),
+  },
+);
 
 type NodeFaceData = {
   id: string;
@@ -233,7 +248,6 @@ function computePositions(
   const w = compact ? 380 : 900;
   const h = compact ? 520 : 460;
 
-  // Assign topological column depth for suppliers -> workflows
   const inDegree = new Map<string, number>();
   suppliers.forEach((s) => inDegree.set(s.id, 0));
   links.forEach((l) => {
@@ -272,7 +286,6 @@ function computePositions(
   const maxSupDepth = Math.max(0, ...Array.from(depth.values()));
   const totalCols = maxSupDepth + (workflows.length > 0 ? 2 : 1);
 
-  // Group suppliers by column
   const colGroups = new Map<number, Supplier[]>();
   suppliers.forEach((s) => {
     const col = depth.get(s.id) || 0;
@@ -284,7 +297,7 @@ function computePositions(
   colGroups.forEach((list, col) => {
     list.forEach((s, idx) => {
       if (compact) {
-        const x = 90 + ((idx % 2) * 190);
+        const x = 90 + (idx % 2) * 190;
         const y = 78 + col * 140 + Math.floor(idx / 2) * 95;
         pos[s.id] = { x, y };
       } else {
@@ -315,11 +328,12 @@ function computePositions(
   return pos;
 }
 
-function NetworkGraph({
+function NetworkGraph2D({
   suppliers,
   workflows,
   links,
   selectedId,
+  filterTone,
   onSelect,
   tracing,
   traceSeq,
@@ -330,6 +344,7 @@ function NetworkGraph({
   workflows: Workflow[];
   links: LinkEdgeModel[];
   selectedId: string;
+  filterTone: string;
   onSelect: (id: string) => void;
   tracing: boolean;
   traceSeq: number;
@@ -340,7 +355,6 @@ function NetworkGraph({
   const wrapRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState(false);
 
-  // Touch & drag elastic pull with damped spring release
   const [pull, setPull] = useState({ id: "", x: 0, y: 0 });
   const pullRef = useRef({ id: "", x: 0, y: 0 });
   const gripRef = useRef<{
@@ -478,6 +492,7 @@ function NetworkGraph({
       const a = assess(s, links, workflows);
       const tone =
         s.algorithm.toLowerCase() === "unknown" ? "Unknown" : level(a.total);
+      const matchesFilter = filterTone === "All" || tone === filterTone;
       const base = basePositions[s.id] || { x: 200, y: 200 };
       const weight =
         pull.id === s.id ? 1 : dragNeighbors.has(s.id) ? 0.22 : 0;
@@ -499,7 +514,7 @@ function NetworkGraph({
           kind: "supplier" as const,
           selected: s.id === selectedId,
           connected: connectedNodes.has(s.id),
-          dimmed: Boolean(selectedId) && !connectedNodes.has(s.id),
+          dimmed: !matchesFilter || (Boolean(selectedId) && !connectedNodes.has(s.id)),
           missing: incomplete(s),
           riskTone: tone,
           riskColor: riskColors[tone],
@@ -593,15 +608,22 @@ function NetworkGraph({
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
+    let rafId = 0;
     const onResize = () => {
-      if (!el.clientWidth) return;
-      setCompact(el.clientWidth < 540);
-      fit();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => {
+        if (!el.clientWidth) return;
+        setCompact(el.clientWidth < 540);
+        fit();
+      });
     };
     const ro = new ResizeObserver(onResize);
     ro.observe(el);
     onResize();
-    return () => ro.disconnect();
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro.disconnect();
+    };
   }, [suppliers.length, workflows.length, links.length]);
 
   return (
@@ -667,7 +689,9 @@ export function NetworkPage() {
   const [selectedId, setSelectedId] = useState("");
   const [tracing, setTracing] = useState(false);
   const [traceSeq, setTraceSeq] = useState(0);
+  const [viewMode, setViewMode] = useState<"3d" | "2d">("3d");
   const [mobileView, setMobileView] = useState<"map" | "list">("map");
+  const [filterTone, setFilterTone] = useState("All");
 
   // Add dependency inline form state
   const [showLinkForm, setShowLinkForm] = useState(false);
@@ -700,11 +724,12 @@ export function NetworkPage() {
     ? traceRoutes(selected.id, data.links, data.workflows)
     : null;
 
-  const selectedTone = selected && selectedAssess
-    ? selected.algorithm.toLowerCase() === "unknown"
-      ? "Unknown"
-      : level(selectedAssess.total)
-    : "Unknown";
+  const selectedTone =
+    selected && selectedAssess
+      ? selected.algorithm.toLowerCase() === "unknown"
+        ? "Unknown"
+        : level(selectedAssess.total)
+      : "Unknown";
 
   function handleTrace() {
     setTracing(true);
@@ -763,29 +788,50 @@ export function NetworkPage() {
       <section className="net-page">
         <div className="net-topbar">
           <div>
-            <span className="eyebrow">SUPPLIER DEPENDENCY ATLAS</span>
-            <h1>Network topology</h1>
+            <span className="eyebrow">QUANTUM DEPENDENCY ATLAS</span>
+            <h1>3D supplier topology</h1>
           </div>
 
           <div className="net-topbar-controls">
-            <div className="net-legend" aria-label="Independent risk colour legend">
-              <span>
-                <i style={{ background: riskColors.High }} /> High risk
-              </span>
-              <span>
-                <i style={{ background: riskColors.Moderate }} /> Moderate
-              </span>
-              <span>
-                <i style={{ background: riskColors.Low }} /> Low
-              </span>
-              <span>
-                <i
-                  className="dashed"
-                  style={{ borderColor: riskColors.Unknown }}
-                />{" "}
-                Unknown / gap
-              </span>
+            {/* Risk Filter Dock */}
+            <div className="net-filter-pills" role="group" aria-label="Filter nodes by readiness band">
+              {[
+                { key: "All", label: "All", dot: "#94a3b8" },
+                { key: "High", label: "Vulnerable", dot: riskColors.High },
+                { key: "Moderate", label: "Partial", dot: riskColors.Moderate },
+                { key: "Low", label: "Ready", dot: riskColors.Low },
+                { key: "Unknown", label: "Unknown", dot: riskColors.Unknown },
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  aria-pressed={filterTone === f.key}
+                  onClick={() => setFilterTone(f.key)}
+                >
+                  <i style={{ background: f.dot }} />
+                  {f.label}
+                </button>
+              ))}
             </div>
+
+            {data.suppliers.length > 0 && (
+              <div className="net-view-switch" role="group" aria-label="Visualization mode">
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "3d"}
+                  onClick={() => setViewMode("3d")}
+                >
+                  <Box size={14} /> 3D Spatial
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={viewMode === "2d"}
+                  onClick={() => setViewMode("2d")}
+                >
+                  <Waypoints size={14} /> 2D Flow
+                </button>
+              </div>
+            )}
 
             {data.suppliers.length > 0 && (
               <div className="net-mobile-tabs">
@@ -809,41 +855,60 @@ export function NetworkPage() {
         </div>
 
         {data.suppliers.length === 0 ? (
-          <div className="net-empty">
-            <Waypoints size={28} />
+          <SpotlightCard className="net-empty">
+            <Waypoints size={30} />
             <h2>No suppliers mapped yet</h2>
             <p>
               Add your first supplier and connect it to downstream suppliers or
-              business workflows to start tracing cryptographic dependencies.
+              business workflows to launch the interactive 3D cryptographic graph.
             </p>
-            <button
+            <MagneticButton
               type="button"
               className="btn-primary btn-lg"
               onClick={openAddModal}
             >
               <Plus size={17} />
               Add your first supplier
-            </button>
-          </div>
+            </MagneticButton>
+          </SpotlightCard>
         ) : (
           <div className={`net-stage view-${mobileView}`}>
-            <div className="net-canvas-panel">
-              <ReactFlowProvider>
-                <NetworkGraph
+            <SpotlightCard className="net-canvas-panel">
+              {viewMode === "3d" ? (
+                <NetworkGraph3D
                   suppliers={data.suppliers}
                   workflows={data.workflows}
                   links={data.links}
                   selectedId={selected?.id || ""}
+                  filterTone={filterTone}
                   onSelect={(id) => {
                     setSelectedId(id);
                     setTracing(false);
                   }}
                   tracing={tracing}
                   traceSeq={traceSeq}
-                  highlightLinkId={highlightLinkId}
                   reducedMotion={reducedMotion}
                 />
-              </ReactFlowProvider>
+              ) : (
+                <ReactFlowProvider>
+                  <NetworkGraph2D
+                    suppliers={data.suppliers}
+                    workflows={data.workflows}
+                    links={data.links}
+                    selectedId={selected?.id || ""}
+                    filterTone={filterTone}
+                    onSelect={(id) => {
+                      setSelectedId(id);
+                      setTracing(false);
+                    }}
+                    tracing={tracing}
+                    traceSeq={traceSeq}
+                    highlightLinkId={highlightLinkId}
+                    reducedMotion={reducedMotion}
+                  />
+                </ReactFlowProvider>
+              )}
+
               <div className="net-canvas-footer">
                 <span>
                   {data.suppliers.length} supplier
@@ -852,11 +917,15 @@ export function NetworkPage() {
                   {data.workflows.length} workflow
                   {data.workflows.length === 1 ? "" : "s"}
                 </span>
-                <span>Drag nodes to test tension · tap to inspect</span>
+                <span>
+                  {viewMode === "3d"
+                    ? "Orbit, scroll-zoom & click any 3D node to focus"
+                    : "Drag nodes to test spring tension · tap to inspect"}
+                </span>
               </div>
-            </div>
+            </SpotlightCard>
 
-            {/* Readable supplier list (always available on mobile List tab & compact dock on desktop) */}
+            {/* Supplier directory strip (mobile tab / compact list) */}
             <div className="net-list-view">
               <h3>Suppliers in network</h3>
               {data.suppliers.map((sup) => {
@@ -892,7 +961,7 @@ export function NetworkPage() {
               })}
             </div>
 
-            {/* Anchored detail panel */}
+            {/* Palantir-inspired Supplier Telemetry Rail */}
             {selected && selectedAssess && selectedTrace && (
               <aside className="net-detail" aria-label="Selected supplier details">
                 <div className="net-detail-head">
@@ -917,28 +986,44 @@ export function NetworkPage() {
                   {selected.hostname ? ` · ${selected.hostname}` : ""}
                 </p>
 
-                <div className="net-trace-controls">
-                  {!tracing ? (
-                    <button
-                      type="button"
-                      className="btn-amber"
-                      onClick={handleTrace}
-                    >
-                      <GitBranch size={15} />
-                      Trace impact
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn-amber"
-                      onClick={handleTrace}
-                    >
-                      <RotateCcw size={15} />
-                      Replay arrow
-                    </button>
-                  )}
+                <div className="net-detail-gauge">
+                  <RiskArcGauge
+                    score={selectedAssess.total}
+                    tone={selectedTone}
+                    label="Modeled exposure"
+                    size={156}
+                  />
+                  <div className="net-detail-facts">
+                    <div>
+                      <span>ALGORITHM</span>
+                      <code>{selected.algorithm}</code>
+                    </div>
+                    <div>
+                      <span>READINESS</span>
+                      <b>
+                        {selectedAssess.readinessKnown
+                          ? `${selectedAssess.readiness}%`
+                          : "Unknown"}
+                      </b>
+                    </div>
+                    <div>
+                      <span>EVIDENCE ITEMS</span>
+                      <b>{selected.evidence.length}</b>
+                    </div>
+                  </div>
+                </div>
 
+                <div className="net-trace-controls">
                   <button
+                    type="button"
+                    className="btn-amber"
+                    onClick={handleTrace}
+                  >
+                    {!tracing ? <GitBranch size={15} /> : <RotateCcw size={15} />}
+                    {!tracing ? "Trace impact" : "Replay propagation"}
+                  </button>
+
+                  <MagneticButton
                     type="button"
                     className="btn-primary"
                     onClick={() =>
@@ -951,10 +1036,9 @@ export function NetworkPage() {
                   >
                     Open assessment
                     <ArrowRight size={15} />
-                  </button>
+                  </MagneticButton>
                 </div>
 
-                {/* Trace output / empty workflow prompt */}
                 <div className="net-trace-summary">
                   <h4>Affected workflows ({selectedTrace.workflows.length})</h4>
                   {selectedTrace.workflows.length > 0 ? (
@@ -1001,7 +1085,6 @@ export function NetworkPage() {
                   )}
                 </div>
 
-                {/* Add dependency trigger & inline form */}
                 <div className="net-link-box">
                   {!showLinkForm ? (
                     <button

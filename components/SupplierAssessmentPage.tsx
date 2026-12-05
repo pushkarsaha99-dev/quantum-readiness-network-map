@@ -36,6 +36,12 @@ import {
 } from "../lib/model";
 import { AtlasShell } from "./AtlasShell";
 import { useWorkspace } from "./WorkspaceProvider";
+import {
+  AnimatedNumber,
+  MagneticButton,
+  RiskArcGauge,
+  SpotlightCard,
+} from "./MotionPrimitives";
 
 const todayUtc = () => new Date().toISOString().slice(0, 10);
 
@@ -435,28 +441,32 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
             </div>
 
             <div className="case-score-summary">
-              <div className="case-metric">
-                <span className="eyebrow">MODELED RISK</span>
-                <strong style={{ color: riskColors[riskTone] }}>
-                  {assessment.total}
-                  <small>/100</small>
-                </strong>
-                <span className="metric-sub">{riskTone} band</span>
-              </div>
-              <div className="case-metric">
+              <RiskArcGauge
+                score={assessment.total}
+                tone={riskTone}
+                label="Modeled risk"
+                size={152}
+              />
+              <SpotlightCard className="case-metric">
                 <span className="eyebrow">READINESS</span>
                 <strong>
-                  {assessment.readinessKnown ? `${assessment.readiness}%` : "Unknown"}
+                  {assessment.readinessKnown ? (
+                    <AnimatedNumber value={assessment.readiness} suffix="%" />
+                  ) : (
+                    "Unknown"
+                  )}
                 </strong>
                 <span className="metric-sub">
                   {supplier.milestones.filter((m) => m === true).length}/4 milestones
                 </span>
-              </div>
-              <div className="case-metric">
+              </SpotlightCard>
+              <SpotlightCard className="case-metric">
                 <span className="eyebrow">CONFIDENCE</span>
-                <strong>{assessment.confidence}%</strong>
+                <strong>
+                  <AnimatedNumber value={assessment.confidence} suffix="%" />
+                </strong>
                 <span className="metric-sub">Service evidence</span>
-              </div>
+              </SpotlightCard>
             </div>
           </div>
         </header>
@@ -529,7 +539,7 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                   placeholder="e.g. example.com or csrc.nist.gov"
                 />
               </label>
-              <button
+              <MagneticButton
                 type="submit"
                 className="btn-primary"
                 disabled={fetchPhase === "fetching"}
@@ -539,7 +549,7 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                   className={fetchPhase === "fetching" ? "spin" : ""}
                 />
                 {latestLiveMeta ? "Refresh evidence" : "Fetch live evidence"}
-              </button>
+              </MagneticButton>
             </form>
 
             <div className="source-config-row">
@@ -814,7 +824,24 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                               </small>
                             )}
                           </td>
-                          <td>{assessment.factors[idx]}</td>
+                          <td>
+                            <div className="driver-bar-cell">
+                              <span>{assessment.factors[idx]}</span>
+                              <div className="driver-bar-track" aria-hidden="true">
+                                <span
+                                  style={{
+                                    width: `${Math.min(100, assessment.factors[idx])}%`,
+                                    background:
+                                      assessment.factors[idx] >= 75
+                                        ? "#ef4444"
+                                        : assessment.factors[idx] >= 45
+                                          ? "#f59e0b"
+                                          : "#22c55e",
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          </td>
                           <td>{weights[idx]}%</td>
                           <td>{assessment.contributions[idx].toFixed(2)}</td>
                         </tr>
