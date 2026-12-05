@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSessionActor } from "../../../lib/actor";
 import { getWorkspaceData, upsertRehearsal } from "../../../lib/db";
 import type { Scenario } from "../../../lib/model";
 
@@ -14,7 +15,7 @@ export async function PUT(req: Request) {
         { status: 400 },
       );
     }
-    const rehearsal = upsertRehearsal(supplierId, scenario, ready);
+    const rehearsal = upsertRehearsal(supplierId, scenario, ready, getSessionActor(req));
     return NextResponse.json({ rehearsal, workspace: getWorkspaceData() });
   } catch (err) {
     return NextResponse.json(

@@ -20,18 +20,19 @@ import {
 import {
   assess,
   domains,
+  evaluateReadinessGate,
   evidenceTypes,
-  factorNames,
   isEvidenceStale,
   level,
   manualStatusOptions,
   rehearse,
   riskColors,
   scenarioNames,
-  weights,
   type Domain,
   type EvidenceStatus,
   type EvidenceType,
+  type InputSource,
+  type ReadinessStatus,
   type Scenario,
 } from "../lib/model";
 import { AtlasShell } from "./AtlasShell";
@@ -85,6 +86,24 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
     "idle" | "saving" | "success" | "error"
   >("idle");
   const [inputErr, setInputErr] = useState("");
+  const [inputSource, setInputSource] = useState<InputSource>("analyst judgment");
+  const [inputRationale, setInputRationale] = useState("");
+  const [inputEvidenceId, setInputEvidenceId] = useState("");
+
+  // Readiness gate state
+  const [readinessRationale, setReadinessRationale] = useState("");
+  const [readinessErr, setReadinessErr] = useState("");
+  const [readinessPhase, setReadinessPhase] = useState<"idle" | "saving" | "success" | "error">("idle");
+
+  // Evidence review / supersession state
+  const [reviewingId, setReviewingId] = useState<string | null>(null);
+  const [reviewNote, setReviewNote] = useState("");
+  const [reviewErr, setReviewErr] = useState("");
+  const [replacingEvId, setReplacingEvId] = useState<string | null>(null);
+  const [evRef, setEvRef] = useState("");
+
+  // Audit log filter
+  const [auditFilter, setAuditFilter] = useState("All");
 
   // Manual evidence form
   const [showEvForm, setShowEvForm] = useState(false);
@@ -159,7 +178,24 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
     );
   }
 
-  const assessment = assess(supplier, data.links, data.workflows);
+  const assessment = assess(
+    supplier,
+    data.links,
+    data.workflows,
+    new Date(),
+    data.scoringConfig?.weights,
+    data.scoringConfig?.formulaVersion,
+  );
+  const gate = evaluateReadinessGate(supplier, data.links);
+  const supplierSnapshots = data.scoreSnapshots.filter(
+    (s) => s.supplierId === supplier.id,
+  );
+  const supplierAudit = data.auditLog.filter(
+    (a) =>
+      a.supplierId === supplier.id &&
+      (auditFilter === "All" ||
+        a.eventType.startsWith(auditFilter.toLowerCase())),
+  );
   const riskTone =
     supplier.algorithm.toLowerCase() === "unknown"
       ? "Unknown"
@@ -249,6 +285,11 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
     setInputErr("");
     setInputPhase("saving");
     try {
+      const attr = {
+        source: inputSource,
+        rationale: inputRationale.trim(),
+        supportingEvidenceId: inputEvidenceId || undefined,
+      };
       const res = await fetch(`/api/suppliers/${supplier.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
@@ -258,12 +299,21 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
           criticality: critVal === "" ? null : Number(critVal),
           years: yearsVal === "" ? null : Number(yearsVal),
           milestones: milestonesVal,
+          reason: inputRationale.trim(),
+          inputMeta: {
+            algorithm: attr,
+            exposure: attr,
+            criticality: attr,
+            years: attr,
+            milestones: attr,
+          },
         }),
       });
       const json = await res.json();
       if (!res.ok) throw new Error(json.error || "Failed to update inputs.");
       setData(json.workspace);
       setInputPhase("success");
+      setInputRationale("");
       window.setTimeout(
         () => {
           setEditingInputs(false);
@@ -276,6 +326,57 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
       setInputErr(
         err instanceof Error ? err.message : "Could not save assessment inputs.",
       );
+    }
+  }
+
+  async function handleReadinessChange(targetStatus: ReadinessStatus) {
+    if (!supplier) return;
+    setReadinessErr("");
+    setReadinessPhase("saving");
+    try {
+      const res = await fetch(`/api/suppliers/${supplier.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          readinessStatus: targetStatus,
+          readinessRationale:
+            readinessRationale.trim() ||
+            `Requested readiness status update to ${targetStatus}`,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || "Readiness status update rejected.");
+      }
+      setData(json.workspace);
+      setReadinessPhase("success");
+      setReadinessRationale("");
+    } catch (err) {
+      setReadinessPhase("error");
+      setReadinessErr(
+        err instanceof Error ? err.message : "Readiness gate blocked update.",
+      );
+    }
+  }
+
+  async function handleReviewEvidence(
+    evId: string,
+    action: "verify" | "reject",
+  ) {
+    setReviewErr("");
+    try {
+      const res = await fetch(`/api/evidence/${evId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action, reviewerNote: reviewNote }),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Review failed.");
+      setData(json.workspace);
+      setReviewingId(null);
+      setReviewNote("");
+    } catch (err) {
+      setReviewErr(err instanceof Error ? err.message : "Review failed.");
     }
   }
 
@@ -297,6 +398,8 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
           date: evDate,
           service: evService || supplier.service,
           observation: evObs,
+          evidenceRef: evRef.trim() || undefined,
+          previousEvidenceId: replacingEvId || undefined,
         }),
       });
       const json = await res.json();
@@ -306,6 +409,8 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
       window.setTimeout(
         () => {
           setShowEvForm(false);
+          setReplacingEvId(null);
+          setEvRef("");
           setEvSource("");
           setEvObs("");
           setEvPhase("idle");
@@ -432,11 +537,16 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
           <div className="case-title-row">
             <div>
               <span className="eyebrow">
-                SUPPLIER CASE FILE · {supplier.role || "MAPPED VENDOR"}
+                SUPPLIER CASE FILE · {supplier.role || "MAPPED VENDOR"} · {assessment.assessmentVersion}
               </span>
               <h1>{supplier.name}</h1>
               <p className="case-service">
-                Assessed service: <strong>{supplier.service}</strong>
+                Assessed service: <strong>{supplier.service}</strong> ·{" "}
+                <span className="mono-chip">{assessment.formulaVersion}</span>
+              </p>
+              <p className="quiet-note" style={{ marginTop: 6 }}>
+                Session identity: <strong>Local user</strong> (unverified — authentication not configured).{" "}
+                Heuristic prioritization score (not a scientifically validated probability).
               </p>
             </div>
 
@@ -444,7 +554,7 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
               <RiskArcGauge
                 score={assessment.total}
                 tone={riskTone}
-                label="Modeled risk"
+                label="Heuristic prioritization score"
                 size={152}
               />
               <SpotlightCard className="case-metric">
@@ -753,6 +863,43 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                   ))}
                 </div>
 
+                <div className="form-grid" style={{ marginTop: 12 }}>
+                  <label>
+                    Input source
+                    <select
+                      value={inputSource}
+                      onChange={(e) => setInputSource(e.target.value as InputSource)}
+                    >
+                      <option value="analyst judgment">Analyst judgment</option>
+                      <option value="observed evidence">Observed evidence</option>
+                      <option value="supplier-reported">Supplier-reported</option>
+                    </select>
+                  </label>
+                  <label>
+                    Supporting evidence ID (optional)
+                    <select
+                      value={inputEvidenceId}
+                      onChange={(e) => setInputEvidenceId(e.target.value)}
+                    >
+                      <option value="">None</option>
+                      {supplier.evidence.map((ev) => (
+                        <option key={ev.id} value={ev.id}>
+                          {ev.id} · {ev.source} ({ev.verificationStatus})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <label>
+                  Analyst rationale (required for non-Unknown inputs) *
+                  <textarea
+                    value={inputRationale}
+                    onChange={(e) => setInputRationale(e.target.value)}
+                    placeholder="Document why these risk inputs or judgment values were chosen…"
+                  />
+                </label>
+
                 {inputPhase !== "idle" && (
                   <div className={`submission-beam phase-${inputPhase}`}>
                     <div className="beam-track">
@@ -809,16 +956,17 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                       <tr>
                         <th>Driver</th>
                         <th>Input</th>
-                        <th>Weight</th>
+                        <th>Weight (assumption)</th>
                         <th>Points</th>
+                        <th>Source &amp; Rationale</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {factorNames.map((fn, idx) => (
-                        <tr key={fn}>
+                      {assessment.factorDetails.map((fd) => (
+                        <tr key={fd.name}>
                           <td>
-                            {fn}
-                            {assessment.unknowns[idx] && (
+                            {fd.name}
+                            {fd.isUnknown && (
                               <small className="prov-badge">
                                 Unknown · provisional
                               </small>
@@ -826,15 +974,15 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                           </td>
                           <td>
                             <div className="driver-bar-cell">
-                              <span>{assessment.factors[idx]}</span>
+                              <span>{fd.inputValue}</span>
                               <div className="driver-bar-track" aria-hidden="true">
                                 <span
                                   style={{
-                                    width: `${Math.min(100, assessment.factors[idx])}%`,
+                                    width: `${Math.min(100, fd.inputValue)}%`,
                                     background:
-                                      assessment.factors[idx] >= 75
+                                      fd.inputValue >= 75
                                         ? "#ef4444"
-                                        : assessment.factors[idx] >= 45
+                                        : fd.inputValue >= 45
                                           ? "#f59e0b"
                                           : "#22c55e",
                                   }}
@@ -842,13 +990,28 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                               </div>
                             </div>
                           </td>
-                          <td>{weights[idx]}%</td>
-                          <td>{assessment.contributions[idx].toFixed(2)}</td>
+                          <td>{fd.weight}%</td>
+                          <td>{fd.contribution.toFixed(2)}</td>
+                          <td>
+                            <span className="mono-chip">{fd.source}</span>
+                            {fd.supportingEvidenceId && (
+                              <span className="mono-chip" style={{ marginLeft: 4 }}>
+                                {fd.supportingEvidenceId}
+                              </span>
+                            )}
+                            <div className="quiet-note" style={{ marginTop: 4 }}>
+                              {fd.rationale}
+                            </div>
+                          </td>
                         </tr>
                       ))}
                     </tbody>
                   </table>
                 </div>
+                <p className="quiet-note" style={{ marginTop: 8 }}>
+                  {assessment.assessmentVersion} · {assessment.formulaVersion} · Last calculated:{" "}
+                  {new Date(assessment.lastCalculatedAt).toLocaleString()}
+                </p>
               </>
             )}
           </section>
@@ -934,7 +1097,21 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                       onChange={(e) => setEvService(e.target.value)}
                     />
                   </label>
+                  <label>
+                    Evidence file / version reference
+                    <input
+                      value={evRef}
+                      onChange={(e) => setEvRef(e.target.value)}
+                      placeholder="e.g. Q3-audit-v2.pdf"
+                    />
+                  </label>
                 </div>
+
+                {replacingEvId && (
+                  <p className="quiet-note">
+                    Replacing evidence <strong>{replacingEvId}</strong> (the old record will be preserved as <strong>Superseded</strong>).
+                  </p>
+                )}
 
                 <label>
                   Observation (leave "Unknown" if unverified) *
@@ -997,22 +1174,168 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                 {supplier.evidence.map((ev) => (
                   <article className="ev-item" key={ev.id}>
                     <div className="ev-item-head">
-                      <strong>{ev.source}</strong>
-                      <span
-                        className={`ev-badge badge-${ev.status.toLowerCase().replace(/\s+/g, "-")}`}
-                      >
-                        {ev.status}
-                      </span>
+                      <div>
+                        <span className="mono-chip" style={{ marginRight: 6 }}>{ev.id}</span>
+                        <strong>{ev.source}</strong>
+                      </div>
+                      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                        <span
+                          className={`ev-badge badge-${ev.verificationStatus.toLowerCase()}`}
+                        >
+                          {ev.verificationStatus}
+                        </span>
+                        <span
+                          className={`ev-badge badge-${ev.status.toLowerCase().replace(/\s+/g, "-")}`}
+                        >
+                          {ev.status}
+                        </span>
+                      </div>
                     </div>
                     <p>{ev.observation}</p>
                     <small>
                       {ev.date} · {ev.domain} · {ev.type} · {ev.service}
                       {ev.endpoint ? ` · ${ev.endpoint}` : ""}
+                      {ev.evidenceRef ? ` · Ref: ${ev.evidenceRef}` : ""}
+                      {ev.previousEvidenceId ? ` · Replaces: ${ev.previousEvidenceId}` : ""}
                     </small>
+                    <small style={{ display: "block", marginTop: 4 }}>
+                      Submitted by <b>{ev.submitterName}</b> ({ev.submitterId},{" "}
+                      {ev.identityVerified ? "verified identity" : "unverified identity"}) at{" "}
+                      {new Date(ev.submittedAtUtc).toLocaleString()}
+                      {ev.reviewerName && ev.reviewedAtUtc
+                        ? ` · Reviewed by ${ev.reviewerName} at ${new Date(ev.reviewedAtUtc).toLocaleString()}`
+                        : ""}
+                      {ev.reviewerNote ? ` · Note: ${ev.reviewerNote}` : ""}
+                    </small>
+
+                    {ev.verificationStatus !== "Superseded" && (
+                      <div style={{ display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap" }}>
+                        {ev.verificationStatus === "Pending" && (
+                          <button
+                            type="button"
+                            className="mini-link"
+                            onClick={() => handleReviewEvidence(ev.id, "verify")}
+                          >
+                            <Check size={13} /> Verify
+                          </button>
+                        )}
+                        {ev.verificationStatus !== "Rejected" && (
+                          <button
+                            type="button"
+                            className="mini-link"
+                            onClick={() => {
+                              setReviewingId(reviewingId === ev.id ? null : ev.id);
+                              setReviewNote("");
+                              setReviewErr("");
+                            }}
+                          >
+                            Reject
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="mini-link"
+                          onClick={() => {
+                            setReplacingEvId(ev.id);
+                            setEvType(ev.type);
+                            setEvDomain(ev.domain);
+                            setEvSource(ev.source);
+                            setEvService(ev.service);
+                            setEvObs(ev.observation);
+                            setShowEvForm(true);
+                          }}
+                        >
+                          Replace / Supersede
+                        </button>
+                      </div>
+                    )}
+
+                    {reviewingId === ev.id && (
+                      <div style={{ marginTop: 8, display: "grid", gap: 6 }}>
+                        <input
+                          value={reviewNote}
+                          onChange={(e) => setReviewNote(e.target.value)}
+                          placeholder="Rejection reason (required)…"
+                        />
+                        {reviewErr && <small style={{ color: "#ef4444" }}>{reviewErr}</small>}
+                        <div style={{ display: "flex", gap: 8 }}>
+                          <button
+                            type="button"
+                            className="btn-primary"
+                            onClick={() => handleReviewEvidence(ev.id, "reject")}
+                          >
+                            Confirm reject
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-ghost"
+                            onClick={() => setReviewingId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </article>
                 ))}
               </div>
             )}
+          </section>
+
+          {/* 4b. Quantum-Readiness Gate */}
+          <section className="case-section">
+            <div className="section-head">
+              <ShieldAlert size={17} />
+              <h2>Quantum-readiness gate</h2>
+              <span className="mono-chip">{supplier.readinessStatus}</span>
+            </div>
+            <p className="quiet-note">
+              A supplier can only be marked <strong>Quantum-ready</strong> when verified, fresh, service-scoped technical evidence exists for algorithms, deployment, and interoperability.
+            </p>
+            {!gate.eligible && (
+              <ul style={{ marginTop: 8 }}>
+                {gate.reasons.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            )}
+            <div className="atlas-form" style={{ marginTop: 12 }}>
+              <label>
+                Readiness status rationale
+                <input
+                  value={readinessRationale}
+                  onChange={(e) => setReadinessRationale(e.target.value)}
+                  placeholder="Rationale for readiness status change…"
+                />
+              </label>
+              {readinessErr && (
+                <div className="fetch-error-box" role="alert">
+                  <AlertCircle size={15} />
+                  <span>{readinessErr}</span>
+                </div>
+              )}
+              {readinessPhase === "success" && (
+                <p className="quiet-note" style={{ color: "#22c55e" }}>
+                  Readiness status updated and logged.
+                </p>
+              )}
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  onClick={() => handleReadinessChange("Quantum-ready")}
+                >
+                  Mark Quantum-ready
+                </button>
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={() => handleReadinessChange("Insufficient verified evidence")}
+                >
+                  Mark Insufficient verified evidence
+                </button>
+              </div>
+            </div>
           </section>
 
           {/* 5. Migration Rehearsal (Clearly Labeled Simulation) */}
@@ -1217,6 +1540,84 @@ export function SupplierAssessmentPage({ supplierId }: { supplierId?: string }) 
                 View all saved actions <ArrowRight size={14} />
               </button>
             </div>
+          </section>
+
+          {/* 7. Versioned Score Snapshots */}
+          <section className="case-section">
+            <div className="section-head">
+              <Clock size={17} />
+              <h2>Score version history ({supplierSnapshots.length})</h2>
+            </div>
+            {supplierSnapshots.length === 0 ? (
+              <p className="quiet-note">No score snapshots recorded yet.</p>
+            ) : (
+              <div className="ev-list">
+                {supplierSnapshots.map((snap) => (
+                  <article className="ev-item" key={snap.id}>
+                    <div className="ev-item-head">
+                      <strong>
+                        {snap.assessmentVersion} · {snap.formulaVersion}
+                      </strong>
+                      <span className="mono-chip">
+                        {snap.previousScore !== null ? `${snap.previousScore} → ` : ""}
+                        {snap.newScore}/100 (Conf {snap.confidence}%)
+                      </span>
+                    </div>
+                    <p>{snap.reason}</p>
+                    <small>
+                      Changed: {snap.changedInputs.join(", ")} · Actor: {snap.actorName} (
+                      {snap.identityVerified ? "verified" : "unverified"}) ·{" "}
+                      {new Date(snap.timestampUtc).toLocaleString()}
+                    </small>
+                  </article>
+                ))}
+              </div>
+            )}
+          </section>
+
+          {/* 8. Append-Only Audit Log Timeline */}
+          <section className="case-section">
+            <div className="section-head">
+              <FileText size={17} />
+              <h2>Audit log timeline ({supplierAudit.length})</h2>
+            </div>
+            <div className="rehearsal-controls" style={{ marginBottom: 10 }}>
+              {["All", "evidence", "scoring", "readiness", "link", "simulation", "action"].map(
+                (f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    aria-pressed={auditFilter === f}
+                    onClick={() => setAuditFilter(f)}
+                  >
+                    {f === "All" ? "All" : f.charAt(0).toUpperCase() + f.slice(1)}
+                  </button>
+                ),
+              )}
+            </div>
+            {supplierAudit.length === 0 ? (
+              <p className="quiet-note">No audit events recorded for this filter.</p>
+            ) : (
+              <div className="ev-list">
+                {supplierAudit.map((ev) => (
+                  <article className="ev-item" key={ev.id}>
+                    <div className="ev-item-head">
+                      <strong>{ev.eventType}</strong>
+                      {ev.versionId && <span className="mono-chip">{ev.versionId}</span>}
+                    </div>
+                    <p>
+                      {ev.beforeSummary ? `Before: ${ev.beforeSummary} → ` : ""}
+                      After: {ev.afterSummary}
+                    </p>
+                    <small>
+                      Reason: {ev.reason || "—"} · Actor: {ev.actorName} (
+                      {ev.identityVerified ? "verified" : "unverified"}) ·{" "}
+                      {new Date(ev.timestampUtc).toLocaleString()}
+                    </small>
+                  </article>
+                ))}
+              </div>
+            )}
           </section>
         </div>
       </article>

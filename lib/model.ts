@@ -53,6 +53,43 @@ export type LiveCertMeta = {
   error?: string;
 };
 
+export const verificationStatuses = [
+  "Pending",
+  "Verified",
+  "Rejected",
+  "Superseded",
+] as const;
+export type VerificationStatus = (typeof verificationStatuses)[number];
+
+export const readinessStatuses = [
+  "Quantum-ready",
+  "Insufficient verified evidence",
+  "Assessment incomplete",
+] as const;
+export type ReadinessStatus = (typeof readinessStatuses)[number];
+
+export const inputSources = [
+  "observed evidence",
+  "supplier-reported",
+  "analyst judgment",
+  "unknown",
+] as const;
+export type InputSource = (typeof inputSources)[number];
+
+export type InputAttribution = {
+  source: InputSource;
+  rationale: string;
+  supportingEvidenceId?: string;
+};
+
+export type SupplierInputMeta = {
+  exposure?: InputAttribution;
+  years?: InputAttribution;
+  criticality?: InputAttribution;
+  milestones?: InputAttribution;
+  algorithm?: InputAttribution;
+};
+
 export type Evidence = {
   id: string;
   supplierId: string;
@@ -66,6 +103,17 @@ export type Evidence = {
   endpoint?: string;
   liveMeta?: LiveCertMeta;
   createdAt?: string;
+  submitterId: string;
+  submitterName: string;
+  identityVerified: boolean;
+  submittedAtUtc: string;
+  verificationStatus: VerificationStatus;
+  reviewerId?: string;
+  reviewerName?: string;
+  reviewedAtUtc?: string;
+  reviewerNote?: string;
+  evidenceRef?: string;
+  previousEvidenceId?: string;
 };
 
 export type Supplier = {
@@ -83,6 +131,13 @@ export type Supplier = {
   recommendation: string;
   question: string;
   evidence: Evidence[];
+  readinessStatus: ReadinessStatus;
+  readinessRationale: string;
+  readinessUpdatedAt?: string;
+  readinessUpdatedBy?: string;
+  assessmentVersion: number;
+  archived?: boolean;
+  inputMeta?: SupplierInputMeta;
   createdAt?: string;
   updatedAt?: string;
 };
@@ -132,6 +187,45 @@ export type FetchConfigInfo = {
   ctSourceConfigured: boolean;
 };
 
+export type ScoringConfig = {
+  formulaVersion: string;
+  weights: number[];
+  updatedAt: string;
+  updatedBy: string;
+};
+
+export type ScoreSnapshot = {
+  id: string;
+  supplierId: string;
+  assessmentVersion: string;
+  formulaVersion: string;
+  previousScore: number | null;
+  newScore: number;
+  confidence: number;
+  changedInputs: string[];
+  actorId: string;
+  actorName: string;
+  identityVerified: boolean;
+  timestampUtc: string;
+  reason: string;
+};
+
+export type AuditEvent = {
+  id: string;
+  timestampUtc: string;
+  actorId: string;
+  actorName: string;
+  identityVerified: boolean;
+  eventType: string;
+  entityType: string;
+  entityId: string;
+  supplierId?: string;
+  beforeSummary: string;
+  afterSummary: string;
+  reason: string;
+  versionId: string;
+};
+
 export type WorkspaceData = {
   suppliers: Supplier[];
   links: Link[];
@@ -139,6 +233,9 @@ export type WorkspaceData = {
   actions: Task[];
   rehearsals: Record<string, RehearsalState>;
   fetchConfig: FetchConfigInfo;
+  scoringConfig: ScoringConfig;
+  scoreSnapshots: ScoreSnapshot[];
+  auditLog: AuditEvent[];
 };
 
 export const emptyWorkspace: WorkspaceData = {
@@ -153,6 +250,14 @@ export const emptyWorkspace: WorkspaceData = {
     authorizedHosts: [],
     ctSourceConfigured: false,
   },
+  scoringConfig: {
+    formulaVersion: "Scoring formula v1",
+    weights: [30, 25, 20, 15, 10],
+    updatedAt: "",
+    updatedBy: "System",
+  },
+  scoreSnapshots: [],
+  auditLog: [],
 };
 
 export const weights = [30, 25, 20, 15, 10];
@@ -227,12 +332,131 @@ export function affectedWorkflowNames(
   return traceRoutes(id, relations, workflows).workflows.map((w) => w.name);
 }
 
+export type FactorDetail = {
+  name: string;
+  weight: number;
+  inputValue: number;
+  contribution: number;
+  source: InputSource;
+  rationale: string;
+  supportingEvidenceId?: string;
+  isUnknown: boolean;
+};
+
+export type ReadinessGateResult = {
+  eligible: boolean;
+  suggestedStatus: ReadinessStatus;
+  reasons: string[];
+  consideredEvidenceIds: string[];
+};
+
+export function evaluateReadinessGate(
+  s: Supplier,
+  relations: Link[],
+  asOf = new Date(),
+): ReadinessGateResult {
+  const reasons: string[] = [];
+  const serviceLower = s.service.trim().toLowerCase();
+  const inScope = s.evidence.filter(
+    (e) => !e.endpoint && e.service.trim().toLowerCase() === serviceLower,
+  );
+  const verified = inScope.filter(
+    (e) =>
+      e.verificationStatus === "Verified" &&
+      e.status !== "Estimated" &&
+      e.status !== "Supplier-reported" &&
+      Boolean(e.source?.trim()) &&
+      Boolean(e.date?.trim()) &&
+      Boolean(e.reviewerId?.trim()) &&
+      !isEvidenceStale(e.date, asOf),
+  );
+  const consideredEvidenceIds = verified.map((e) => e.id);
+
+  // 1. Verified cryptographic functions & algorithms
+  const cryptoVerified = verified.filter((e) => e.domain === "Cryptography");
+  const cryptoPending = inScope.some(
+    (e) => e.domain === "Cryptography" && e.verificationStatus === "Pending",
+  );
+  if (s.algorithm.trim().toLowerCase() === "unknown" || cryptoVerified.length === 0) {
+    reasons.push(
+      cryptoPending
+        ? "Not marked ready: cryptographic algorithm evidence is pending verification."
+        : "Not marked ready: verified cryptographic algorithm evidence is missing for this service.",
+    );
+  }
+
+  // 2. Clear scope & PQC implementation / migration evidence (migration plan alone does NOT qualify)
+  const implVerified = verified.filter(
+    (e) =>
+      e.type !== "Migration plan" &&
+      (e.domain === "Milestones" || e.domain === "Cryptography") &&
+      (s.milestones[3] === true ||
+        /ml-dsa|ml-kem|pqc|post-quantum|fips\s*20[345]|deployed/i.test(e.observation)),
+  );
+  const hasOnlyPlan =
+    implVerified.length === 0 &&
+    inScope.some((e) => e.type === "Migration plan");
+  const implPending = inScope.some(
+    (e) => e.domain === "Milestones" && e.verificationStatus === "Pending",
+  );
+  if (s.milestones[3] !== true || implVerified.length === 0) {
+    if (hasOnlyPlan) {
+      reasons.push(
+        "Not marked ready: a migration plan is not evidence of deployed post-quantum readiness.",
+      );
+    } else if (implPending) {
+      reasons.push(
+        "Not marked ready: implementation evidence is pending verification.",
+      );
+    } else {
+      reasons.push(
+        "Not marked ready: verified post-quantum implementation and deployment evidence is missing.",
+      );
+    }
+  }
+
+  // 3. Interoperability / compatibility evidence where downstream links exist
+  const hasDownstream = relations.some((l) => l.from === s.id);
+  if (hasDownstream) {
+    const interopVerified = verified.some((e) =>
+      /interop|compatib|handoff|verifier|ml-dsa|pqc/i.test(e.observation),
+    );
+    if (!interopVerified && s.milestones[2] !== true) {
+      reasons.push(
+        "Not marked ready: verified interoperability or compatibility evidence is required for downstream dependencies.",
+      );
+    }
+  }
+
+  // 4. Stale / rejected / unverified check
+  if (inScope.some((e) => e.verificationStatus === "Verified" && isEvidenceStale(e.date, asOf))) {
+    reasons.push(
+      "Not marked ready: verified service evidence is stale (>30 days old) and must be refreshed.",
+    );
+  }
+
+  const eligible = reasons.length === 0;
+  const suggestedStatus: ReadinessStatus = eligible
+    ? "Quantum-ready"
+    : verified.length > 0
+      ? "Insufficient verified evidence"
+      : "Assessment incomplete";
+
+  return { eligible, suggestedStatus, reasons, consideredEvidenceIds };
+}
+
 export function assess(
   s: Supplier,
   relations: Link[],
   workflows: Workflow[] = [],
   asOf = new Date(),
+  customWeights: number[] = weights,
+  formulaVersion = "Scoring formula v1",
 ) {
+  const activeWeights =
+    Array.isArray(customWeights) && customWeights.length === 5
+      ? customWeights
+      : weights;
   const path = downstream(s.id, relations);
   const unknowns = [
     s.exposure === null,
@@ -254,9 +478,9 @@ export function assess(
     unknowns[3] ? 65 : 100 - readiness,
     impact,
   ];
-  const contributions = factors.map((n, i) => (n * weights[i]) / 100);
+  const contributions = factors.map((n, i) => (n * activeWeights[i]) / 100);
 
-  // Latest service-wide in-scope item per domain (endpoint-only TLS cert observations do not count as service-wide cryptographic inventory).
+  // Only Verified, non-superseded, non-rejected, service-wide items count toward evidence coverage & confidence.
   const items = domains
     .map(
       (d) =>
@@ -266,11 +490,40 @@ export function assess(
               e.domain === d &&
               e.service.toLowerCase() === s.service.toLowerCase() &&
               !e.endpoint &&
+              e.verificationStatus === "Verified" &&
               e.observation.trim().toLowerCase() !== "unknown",
           )
           .sort((a, b) => b.date.localeCompare(a.date))[0],
     )
     .filter(Boolean);
+
+  const meta = s.inputMeta || {};
+  const attrList = [
+    meta.exposure,
+    meta.years,
+    meta.criticality,
+    meta.milestones,
+    {
+      source: (path.length > 0 ? "observed evidence" : "unknown") as InputSource,
+      rationale: `${path.length} downstream dependency link(s) mapped in network.`,
+    },
+  ];
+  const factorDetails: FactorDetail[] = factorNames.map((name, i) => {
+    const isUnk = unknowns[i];
+    const attr = attrList[i];
+    return {
+      name,
+      weight: activeWeights[i],
+      inputValue: factors[i],
+      contribution: contributions[i],
+      source: isUnk ? "unknown" : attr?.source || "analyst judgment",
+      rationale: isUnk
+        ? "Provisional heuristic (65/100) applied because input is Unknown."
+        : attr?.rationale || "No rationale recorded.",
+      supportingEvidenceId: attr?.supportingEvidenceId,
+      isUnknown: isUnk,
+    };
+  });
 
   const coverage = items.length * 25;
   const qualityMap: Record<EvidenceStatus, number> = {
@@ -325,6 +578,10 @@ export function assess(
     total: Math.round(contributions.reduce((a, b) => a + b, 0)),
     factors,
     contributions,
+    factorDetails,
+    formulaVersion,
+    assessmentVersion: `Assessment v${s.assessmentVersion || 1}`,
+    lastCalculatedAt: s.updatedAt || s.createdAt || asOf.toISOString(),
     readiness,
     readinessKnown: hasKnownMilestones,
     confidence,

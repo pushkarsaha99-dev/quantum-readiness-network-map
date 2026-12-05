@@ -1,9 +1,11 @@
 import { NextResponse } from "next/server";
+import { getSessionActor } from "../../../lib/actor";
 import {
   createLink,
   createWorkflow,
   deleteLink,
   getWorkspaceData,
+  updateLink,
 } from "../../../lib/db";
 
 export async function POST(req: Request) {
@@ -33,7 +35,8 @@ export async function POST(req: Request) {
       );
     }
 
-    const link = createLink(from, to, label);
+    const actor = getSessionActor(req);
+    const link = createLink(from, to, label, actor);
     return NextResponse.json(
       { link, workspace: getWorkspaceData() },
       { status: 201 },
@@ -53,7 +56,7 @@ export async function DELETE(req: Request) {
     if (!id) {
       return NextResponse.json({ error: "Link id is required." }, { status: 400 });
     }
-    const ok = deleteLink(id);
+    const ok = deleteLink(id, getSessionActor(req));
     if (!ok) {
       return NextResponse.json({ error: "Link not found." }, { status: 404 });
     }
@@ -61,6 +64,32 @@ export async function DELETE(req: Request) {
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to delete link" },
+      { status: 400 },
+    );
+  }
+}
+
+export async function PATCH(req: Request) {
+  try {
+    const body = await req.json();
+    const id = String(body.id || "").trim();
+    const label = body.label !== undefined ? String(body.label).trim() : undefined;
+    const to = body.to !== undefined ? String(body.to).trim() : undefined;
+    const reason = String(body.reason || "Updated supplier relationship").trim();
+    if (!id || (label !== undefined && !label)) {
+      return NextResponse.json(
+        { error: "Link id and non-empty label are required." },
+        { status: 400 },
+      );
+    }
+    const updated = updateLink(id, { label, to }, getSessionActor(req), reason);
+    if (!updated) {
+      return NextResponse.json({ error: "Link not found." }, { status: 404 });
+    }
+    return NextResponse.json({ link: updated, workspace: getWorkspaceData() });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : "Failed to update link" },
       { status: 400 },
     );
   }

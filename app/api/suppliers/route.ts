@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSessionActor } from "../../../lib/actor";
 import {
   createLink,
   createSupplier,
@@ -31,6 +32,7 @@ export async function POST(req: Request) {
     const exposure = parseNum(body.exposure, 0, 100);
     const years = parseNum(body.years, 0, 999);
 
+    const actor = getSessionActor(req);
     const supplier = createSupplier({
       name,
       hostname: String(body.hostname || ""),
@@ -44,6 +46,7 @@ export async function POST(req: Request) {
         ? body.milestones
         : [null, null, null, null],
       summary: String(body.summary || ""),
+      actor,
     });
 
     // Optional workflow linkage

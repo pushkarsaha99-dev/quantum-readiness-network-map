@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { getSessionActor } from "../../../lib/actor";
 import { addEvidence, getSupplierById, getWorkspaceData } from "../../../lib/db";
 import type { Domain, EvidenceStatus, EvidenceType } from "../../../lib/model";
 
@@ -22,6 +23,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Supplier not found." }, { status: 404 });
     }
 
+    const actor = getSessionActor(req);
     const evidence = addEvidence({
       supplierId,
       type: (body.type || "Questionnaire response") as EvidenceType,
@@ -32,6 +34,11 @@ export async function POST(req: Request) {
       domain: (body.domain || "Cryptography") as Domain,
       observation,
       endpoint: body.endpoint ? String(body.endpoint).trim() : undefined,
+      evidenceRef: body.evidenceRef ? String(body.evidenceRef).trim() : undefined,
+      previousEvidenceId: body.previousEvidenceId
+        ? String(body.previousEvidenceId).trim()
+        : undefined,
+      actor,
     });
 
     return NextResponse.json(
